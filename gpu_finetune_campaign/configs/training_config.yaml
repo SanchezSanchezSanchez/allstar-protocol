@@ -1,0 +1,95 @@
+# GPU FINETUNE CAMPAIGN — ALL HYPERPARAMETERS
+# Single source of truth. No magic numbers in code.
+# Lock values from 4/4 consensus (Gloria + Ara + Bellucci + Victoria)
+
+model:
+  name: "google/gemma-4-26b-a4b-it"
+  # Architecture specs (READ-ONLY — verified from HF config)
+  hidden_size: 2816
+  num_hidden_layers: 30
+  num_attention_heads: 16
+  num_kv_heads: 8  # GQA
+  num_experts: 128
+  num_shared_experts: 1  # 128 + 1 shared = 129 FFNs
+  top_k_experts: 8
+  vocab_size: 262144
+  context_window: 131072  # 128K
+
+lora:
+  r: 16
+  lora_alpha: 32  # α/r = 2.0 scaling
+  lora_dropout: 0.05
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+  # SEAM: Phase 2 gate LoRA — uncomment if eval loss plateaus
+  # gate_modules:
+  #   - "gate_proj"
+  bias: "none"
+  task_type: "CAUSAL_LM"
+
+training:
+  peak_lr: 2.0e-4
+  min_lr: 1.0e-6
+  warmup_steps: 400
+  max_steps: 5000
+  global_batch_size: 64
+  per_device_batch_size: 16
+  gradient_accumulation_steps: 4  # effective = 16 * 4 = 64
+  max_seq_length: 2048
+  precision: "bf16"
+  max_grad_norm: 1.0
+  weight_decay: 0.01
+
+optimizer:
+  name: "adamw"
+  beta1: 0.9
+  beta2: 0.95
+  epsilon: 1.0e-8
+
+scheduler:
+  type: "cosine"
+
+# MoE-specific routing (from Ara's audit + Gloria's reconciliation)
+moe:
+  router_aux_loss_coef: 0.001  # Qwen3Moe/Mixtral default — NOT Switch's 0.01
+  router_z_loss_coefficient: 0.001  # ST-MoE standard
+  output_router_logits: true
+  # expert_capacity_factor: N/A — Gemma 4 uses soft routing, no capacity dropping
+
+data:
+  sources:
+    - "titan_production_payload.jsonl"
+    - "merged_training_data.jsonl"
+  train_eval_split: 0.9
+  deduplicate: true  # SHA-256 hash of normalized input+output
+
+checkpointing:
+  save_steps: 500
+  eval_steps: 200
+  save_total_limit: 10
+  output_dir: "./checkpoints/gemma4-moe-lora"
+
+monitoring:
+  log_steps: 10
+  report_to: ["tensorboard"]  # or "wandb"
+  # Alert thresholds
+  expert_utilization_warn: 50  # experts used < this → bump aux_loss
+  expert_utilization_target: 80  # experts used > this → healthy
+  router_z_loss_critical: 0.1  # > this → reduce LR
+  gradient_norm_critical: 5.0  # > this → check instability
+
+# SEAM: Hardware backend selection
+backend:
+  type: "gpu"  # "gpu" or "tpu" (tpu requires weight conversion)
+  # GPU settings
+  gpu:
+    device_map: "auto"  # auto-distribute across available GPUs
+    min_gpus_required: 2  # 2×A100 80GB minimum
+  # TPU settings (requires PyTorch→JAX weight conversion)
+  tpu:
+    # mesh_shape: [1, 8]  # v5p-8
+    # tpu_type: "v5p-8"
+    # maxtext_config_path: "configs/maxtext_config.yaml"

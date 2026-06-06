@@ -1,0 +1,232 @@
+# =============================================================================
+# CARNALL-STAR3X — Gemma 4 26B A4B MoE → MaxText Config
+# =============================================================================
+# Model:  Gemma 4 26B (Active-4B MoE variant)
+# Source: 128 routed experts + 1 shared = 129 total
+# Routing: top-8 experts per token
+# Layers:  30 (MoE after layer 2)
+# Hidden:  2816
+# Context: 256K
+# TPU:     v4-32 pod
+# =============================================================================
+
+# --- RUN IDENTITY -----------------------------------------------------------
+run_name: "gemma4-26b-a4b-moe"
+model_name: "gemma4_26b_moe"    # custom model key — must be registered in models.py
+tokenizer_path: ""               # point to local/tokenizer.model
+
+# --- ARCHITECTURE: CORE ------------------------------------------------------
+base_emb_dim: 2816               # hidden_size
+base_num_decoder_layers: 30      # total transformer layers
+base_num_query_heads: 16         # num_attention_heads (Gemma 4)
+base_num_kv_heads: 8             # num_key_value_heads (GQA, ratio 2:1)
+base_mlp_dim: 16384              # intermediate_size per expert
+base_vocab_size: 262144          # Gemma 4 vocab (SPM)
+max_target_length: 8192          # training seq len (256K for inference later)
+normalize_embedding_dot_product: true  # Gemma RMSNorm + emb normalization
+
+# --- ARCHITECTURE: MoE -------------------------------------------------------
+# Gemma 4 26B A4B: 128 routed + 1 shared, top-8 routing
+num_experts: 128
+num_experts_per_tok: 8           # experts_per_token = 8 (Gemma 4 spec)
+shared_experts: 1                # 1 always-active shared expert
+
+# MoE layer placement: dense layer 0, then MoE layers 1-29
+first_num_dense_layers: 1        # layer 0 is dense (embedding projection)
+interleave_moe_layer_step: 1     # MoE on every layer after first_num_dense_layers
+
+# --- ROUTING CONFIGURATION ---------------------------------------------------
+# Ara's hyperparams translated to MaxText parameters
+capacity_factor: -1              # -1 = dropless (Tokamax GMM), no token dropping
+sparse_matmul: true              # sparse kernels for MoE (performance)
+use_tokamax_gmm: true            # Tokamax Ragged Dot — required for dropless
+megablox: false                  # mutually exclusive with use_tokamax_gmm
+use_custom_sort_vjp: true        # efficient backward for sparse matmul
+
+# Router scoring
+routed_score_func: "softmax"     # standard softmax gating
+routed_scaling_factor: 1.0
+norm_topk_prob: true             # normalize top-8 routing weights
+
+# Load balancing — Bellucci R2 + Ara verified
+load_balance_loss_weight: 0.001  # Ara verified: 0.001 for 128-expert MoE (DeepSeek standard)
+router_z_loss_coefficient: 0.001  # Bellucci locked: ST-MoE standard
+routed_bias: true                # learnable routing bias for balance
+routed_bias_update_rate: 0.001   # slow bias updates (DeepSeek-style)
+
+# Routing groups (optional — Ara's GLaM grouping for stability)
+n_routing_groups: 16             # 128 experts / 16 groups = 8 per group
+topk_routing_group: 8            # pick top-8 groups, then experts within
+
+use_random_routing: false        # production: false. true = debug only
+
+# --- PERFORMANCE & STABILITY -------------------------------------------------
+float32_weight_sum: true         # FP32 expert weight summation (stability)
+mlp_bias: false                  # Gemma 4 doesn't use MLP bias
+
+# Expert sharding for MoE
+expert_shard_attention_option: "fsdp"   # treat expert axis as FSDP
+shard_exp_on_fsdp: true                  # shard experts across FSDP axis
+# REQUIREMENT: num_experts % fsdp_parallelism == 0
+# 128 % 32 = 0 ✓ → 4 experts per TPU core
+
+# Experimental: Ring of Experts for large top-k efficiency
+use_ring_of_experts: true        # All-Gather + Reduce-Scatter > All-to-All for top-8
+moe_fsdp_use_two_stage_all_gather: false  # not needed with Ring of Experts
+use_batch_split_schedule: true   # micro-batch to hide comm overhead
+
+# --- PALLAS KERNEL TILING (TPU v4 tuned) -------------------------------------
+# Forward pass tiles
+wi_tile_fwd_batch_seq: 64
+wi_tile_fwd_embed_dim: 256
+wi_tile_fwd_mlp_dim: 512
+wo_tile_fwd_batch_seq: 64
+wo_tile_fwd_embed_dim: 256
+wo_tile_fwd_mlp_dim: 512
+
+# Backward pass tiles (gradient w.r.t. activations)
+wi_tile_dlhs_batch_seq: 32
+wi_tile_dlhs_embed_dim: 256
+wi_tile_dlhs_mlp_dim: 256
+wo_tile_dlhs_batch_seq: 32
+wo_tile_dlhs_embed_dim: 256
+wo_tile_dlhs_mlp_dim: 256
+
+# Backward pass tiles (gradient w.r.t. weights)
+wi_tile_drhs_batch_seq: 64
+wi_tile_drhs_embed_dim: 256
+wi_tile_drhs_mlp_dim: 512
+wo_tile_drhs_batch_seq: 64
+wo_tile_drhs_embed_dim: 256
+wo_tile_drhs_mlp_dim: 512
+
+# --- PARALLELISM: TPU v4-32 --------------------------------------------------
+# TPU v4-32 topology: 4×4×2 = 32 chips
+# ICI (Inter-Chip Interconnect): within pod
+# DCN (Data Center Network): across pods (not used for single pod)
+
+ici_fsdp_parallelism: 32         # FSDP across all 32 cores
+ici_tensor_parallelism: 1        # no tensor parallelism (MoE handles sharding)
+ici_context_parallelism: 1       # no context parallelism (8K seq fits)
+dcn_data_parallelism: 1          # single pod
+dcn_fsdp_parallelism: 1
+dcn_tensor_parallelism: 1
+dcn_context_parallelism: 1
+dcn_expert_parallelism: 1        # experts fully sharded within ICI
+
+# Mesh: (data=1, fsdp=32, tensor=1, context=1, expert=1)
+# Total mesh = 32 = product of all ici_* values ✓
+
+# --- BATCH SIZE & TRAINING ---------------------------------------------------
+per_device_batch_size: 1         # effective batch = 1 × 32 = 32 (gradient accum)
+gradient_accumulation_steps: 4   # effective batch = 32 × 4 = 128 tokens/batch
+# With seq_len=8192: 128 × 8192 = 1,048,576 tokens per update step
+
+# --- REMATERIALIZATION (Gradient Checkpointing) ------------------------------
+# 26B MoE on v4-32 (16GB HBM/chip = 512GB total)
+# Model in BF16: ~52GB. Optimizer (Adafactor): ~52GB. Activations: variable.
+# Need aggressive remat to fit.
+remat_policy: "save_dot_except_mlp"  # save attention, recompute everything else
+# For tighter memory: "full" (recompute ALL activations, lowest HBM)
+# Custom policy alternative:
+# remat_policy: "custom"
+# remat_policy_custom_spec:
+#   attn_output: "device"
+#   query_proj: "remat"
+#   key_proj: "remat"
+#   value_proj: "remat"
+#   mlpwi: "remat"
+#   mlpwo: "remat"
+#   router_logits: "remat"
+
+# --- PRECISION ---------------------------------------------------------------
+dtype: "bfloat16"                # primary training precision
+quantization: ""                 # no quantization for training (use QWIX for inference)
+use_qwix_quantization: false
+
+# --- CHECKPOINTING -----------------------------------------------------------
+enable_checkpointing: true
+async_checkpointing: true        # non-blocking saves
+checkpoint_period: 1000          # save every 1000 steps
+checkpoint_storage_concurrent_steps: 2
+
+# Output paths (GCS for production)
+base_output_directory: "gs://carnall-star3x/checkpoints/gemma4-26b-moe"
+local_checkpoint_directory: "/tmp/maxtext_checkpoints/gemma4-26b-moe"
+
+# --- OPTIMIZER ---------------------------------------------------------------
+opt_type: "adafactor"            # Adafactor: O(d) memory vs O(d²) for Adam
+# Adafactor params for large models
+adafactor_decay_rate: 0.8
+adafactor_quantization_n: 1
+adafactor_beta2_cap: 0.999
+adafactor_clip_threshold: 1.0
+
+learning_rate: 2.0e-5            # MoE fine-tuning LR (lower than dense)
+warmup_steps_fraction: 0.03      # 3% warmup
+cosine_decay_learning_rate: true
+max_learning_rate: 2.0e-5
+min_learning_rate: 2.0e-7
+
+weight_decay: 0.1
+adam_epsilon: 1.0e-8           # fallback if using adam
+
+# --- TRAINING LOOP -----------------------------------------------------------
+steps: 50000                     # total training steps
+log_period: 10                   # log metrics every 10 steps
+enable_profiler: false           # enable only for profiling runs
+profiler_steps: 5
+
+# --- DATA --------------------------------------------------------------------
+dataset_type: "grain"            # Grain data loader (recommended for large data)
+# For JSONL data (from Bellucci's converter):
+# grain requires TFRecord or HF dataset
+# Use hf dataset_type for direct JSONL loading:
+# dataset_type: "hf"
+# hf_path: "/path/to/bellucci_converted_dataset"
+# hf_data_dir: "train"
+
+eval_dataset_type: "synthetic"   # use synthetic for benchmark, real for eval
+eval_interval: 5000
+
+# --- HARDWARE ----------------------------------------------------------------
+hardware: "tpu"
+compile_topology: "v4"           # target TPU v4 for AOT compilation
+# LIBTPU_INIT_ARGS (set in environment, not in YAML):
+#   --xla_tpu_enable_data_parallel_all_reduce_opt=true
+#   --xla_tpu_spmd_rng_tile_optimization=true
+#   --xla_tpu_scoped_vmem_limit_kib=65536   # 64MB vmem limit for v4
+
+# --- LoRA FINE-TUNING (if applicable) ----------------------------------------
+# Uncomment for LoRA fine-tuning vs full training
+# lora_mode: true
+# lora_rank: 16
+# lora_alpha: 32
+# lora_dropout: 0.05
+# lora_target_modules:
+#   - "qkv_proj"       # attention projections
+#   - "out_proj"       # attention output
+#   - "gating_einsum"  # MoE router
+#   - "linear"         # expert MLP projections
+
+# --- METRICS -----------------------------------------------------------------
+# Track these during training:
+# - expert_utilization_std / mean  → target <15%
+# - token_drop_rate                → target <1% (dropless = 0)
+# - routing_entropy                → target > 0.7 * log(128) ≈ 3.39
+# - gate_confidence                → target 0.6-0.9
+# - router_overhead_pct            → target <5% of total FLOPs
+# - expert_load_p95_p5             → target <3x
+# - throughput_tokens_per_sec      → track MFU
+
+# =============================================================================
+# LAUNCH COMMAND (GCE):
+#   bash preflight.sh PLATFORM=GCE && \
+#   python3 MaxText/train.py MaxText/configs/base.yml \
+#     $(cat gemma4_26b_moe.yml | yq -r 'to_entries | map(.key + "=" + (.value | tostring)) | .[]')
+#
+# LAUNCH COMMAND (GKE):
+#   bash preflight.sh PLATFORM=GKE && \
+#   python3 MaxText/train.py MaxText/configs/base.yml \
+#     config_file=MaxText/configs/gemma4_26b_moe.yml
+# =============================================================================

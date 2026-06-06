@@ -1,0 +1,302 @@
+#!/usr/bin/env bash
+# ╔═══════════════════════════════════════════════════════════════╗
+# ║  CARNALLSTARS — Master Launch Command                        ║
+# ║  Boots the entire ALLSTAR team coordination system           ║
+# ╚═══════════════════════════════════════════════════════════════╝
+#
+# What it does:
+#   1. Ensures VOXXXTEND voice server is running
+#   2. Starts the ALLSTAR dashboard on port 7777
+#   3. Sets claude-lead to online in roster
+#   4. Opens the dashboard in browser
+#   5. Announces system ready via voice
+#
+# Usage:
+#   carnallstars                    # Full boot
+#   carnallstars --qwen             # Qwen ALL_STAR mode
+#   carnallstars --dashboard-only   # Just the dashboard (no browser)
+#   carnallstars --status           # Show current system status
+#   carnallstars --shutdown         # Graceful shutdown of everything
+#
+# Install:
+#   ln -sf ~/CODE/05_DEPLOYING/CARNALLSTAR3X/bin/carnallstars /usr/local/bin/carnallstars
+
+set -euo pipefail
+
+ALLSTAR_ROOT="${HOME}/CODE/05_DEPLOYING/CARNALLSTAR3X"
+VOXXXTEND_ROOT="${HOME}/CODE/05_DEPLOYING/VOXXXTEND"
+DASHBOARD_PORT="${ALLSTAR_DASHBOARD_PORT:-7777}"
+SPEAK="${VOXXXTEND_ROOT}/bin/speak_code.sh"
+
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[1;33m'
+CYAN=$'\033[0;36m'
+BOLD=$'\033[1m'
+DIM=$'\033[2m'
+NC=$'\033[0m'
+RRED=$'\033[38;5;196m'
+GOLD=$'\033[38;5;220m'
+PURPLE=$'\033[38;5;129m'
+
+banner() {
+    cat << BANNER
+
+${RRED} ██████╗  █████╗ ██████╗ ███╗  ██╗ █████╗ ██╗     ██╗     ███████╗████████╗ █████╗ ██████╗ ███████╗██████╗ ██╗  ██╗
+${RRED}██╔════╝ ██╔══██╗██╔══██╗████╗ ██║██╔══██╗██║     ██║     ██╔════╝╚══██╔══╝██╔══██╗██╔══██╗██╔════╝╚════██╗╚██╗██╔╝
+${RRED}██║      ███████║██████╔╝██╔██╗██║███████║██║     ██║     ███████╗   ██║   ███████║██████╔╝███████╗ █████╔╝ ╚███╔╝
+${RRED}██║      ██╔══██║██╔══██╗██║╚████║██╔══██║██║     ██║     ╚════██║   ██║   ██╔══██║██╔══██╗╚════██║ ╚═══██╗ ██╔██╗
+${RRED}╚██████╗ ██║  ██║██║  ██║██║ ╚███║██║  ██║███████╗███████╗███████║   ██║   ██║  ██║██║  ██║███████║██████╔╝██╔╝ ██╗
+${RRED} ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚══╝╚═╝  ╚═╝╚══════╝╚══════╝╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝╚═════╝ ╚═╝  ╚═╝
+${RED}──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+${CYAN} Multi-CLI Team Coordination System
+${PURPLE} Dashboard ${DIM}·${PURPLE} Voice ${DIM}·${PURPLE} Orchestration${NC}
+
+BANNER
+}
+
+check_dashboard() {
+    curl -s -o /dev/null -w "%{http_code}" "http://localhost:${DASHBOARD_PORT}/api/status" --max-time 2 2>/dev/null || echo "000"
+}
+
+# ── Commands ──────────────────────────────────────────────────
+
+cmd_status() {
+    banner
+    echo -e "${BOLD}System Status:${NC}"
+    echo ""
+
+    # Voice server
+    if curl -s "http://127.0.0.1:5050/health" --max-time 1 > /dev/null 2>&1; then
+        echo -e "  ${GREEN}●${NC} VOXXXTEND voice server    ${GREEN}RUNNING${NC} (port 5050)"
+    else
+        echo -e "  ${RED}●${NC} VOXXXTEND voice server    ${RED}DOWN${NC}"
+    fi
+
+    # Dashboard
+    HTTP_CODE=$(check_dashboard)
+    if [ "$HTTP_CODE" = "200" ]; then
+        echo -e "  ${GREEN}●${NC} ALLSTAR dashboard         ${GREEN}RUNNING${NC} (port ${DASHBOARD_PORT})"
+
+        # Get team status
+        STATUS=$(curl -s "http://localhost:${DASHBOARD_PORT}/api/status" --max-time 2 2>/dev/null || echo '{}')
+        ONLINE=$(echo "$STATUS" | python3 -c "import sys,json; print(json.load(sys.stdin).get('agents_online',0))" 2>/dev/null || echo "?")
+        TOTAL=$(echo "$STATUS" | python3 -c "import sys,json; print(json.load(sys.stdin).get('agents_total',0))" 2>/dev/null || echo "?")
+        CTX=$(echo "$STATUS" | python3 -c "import sys,json; print(f\"{json.load(sys.stdin).get('total_context',0):,}\")" 2>/dev/null || echo "?")
+        TASKS=$(echo "$STATUS" | python3 -c "import sys,json; print(json.load(sys.stdin).get('tasks_total',0))" 2>/dev/null || echo "?")
+
+        echo ""
+        echo -e "  ${BOLD}Team:${NC}    ${ONLINE}/${TOTAL} agents online"
+        echo -e "  ${BOLD}Context:${NC} ${CTX} tokens"
+        echo -e "  ${BOLD}Tasks:${NC}   ${TASKS}"
+    else
+        echo -e "  ${RED}●${NC} ALLSTAR dashboard         ${RED}DOWN${NC}"
+    fi
+
+    # ESCO
+    if [ -f "${VOXXXTEND_ROOT}/cache/handsfree.pid" ]; then
+        ESCO_PID=$(cat "${VOXXXTEND_ROOT}/cache/handsfree.pid" 2>/dev/null || echo "")
+        if [ -n "$ESCO_PID" ] && kill -0 "$ESCO_PID" 2>/dev/null; then
+            echo -e "  ${GREEN}●${NC} ESCO companion            ${GREEN}ACTIVE${NC} (PID ${ESCO_PID})"
+        else
+            echo -e "  ${YELLOW}●${NC} ESCO companion            ${YELLOW}STALE PID${NC}"
+        fi
+    else
+        echo -e "  ${RED}●${NC} ESCO companion            ${RED}INACTIVE${NC}"
+    fi
+
+    # Qwen ALL-STAR
+    if tmux has-session -t qwen-all-star 2>/dev/null; then
+        echo -e "  ${GREEN}●${NC} Qwen ALL-STAR session     ${GREEN}ACTIVE${NC} (tmux)"
+    else
+        echo -e "  ${RED}●${NC} Qwen ALL-STAR session     ${RED}INACTIVE${NC}"
+    fi
+
+    echo ""
+}
+
+cmd_shutdown() {
+    banner
+    echo -e "${YELLOW}Shutting down ALLSTAR system...${NC}"
+    echo ""
+
+    # Shutdown Qwen ALL-STAR session
+    if tmux has-session -t qwen-all-star 2>/dev/null; then
+        tmux kill-session -t qwen-all-star 2>/dev/null || true
+        echo -e "  ${GREEN}✓${NC} Qwen ALL-STAR session killed"
+    fi
+
+    # Shutdown all agents via dashboard
+    HTTP_CODE=$(check_dashboard)
+    if [ "$HTTP_CODE" = "200" ]; then
+        curl -s -X POST "http://localhost:${DASHBOARD_PORT}/action/shutdown_all" > /dev/null 2>&1
+        echo -e "  ${GREEN}✓${NC} All agents shut down"
+    fi
+
+    # Kill dashboard server
+    DASHBOARD_PID=$(lsof -i ":${DASHBOARD_PORT}" -t 2>/dev/null | head -1 || echo "")
+    if [ -n "$DASHBOARD_PID" ]; then
+        kill "$DASHBOARD_PID" 2>/dev/null || true
+        echo -e "  ${GREEN}✓${NC} Dashboard server stopped (PID ${DASHBOARD_PID})"
+    else
+        echo -e "  ${YELLOW}—${NC} Dashboard was not running"
+    fi
+
+    # Kill responder daemon
+    RESPONDER_PID_FILE="${ALLSTAR_ROOT}/.pids/responder.pid"
+    if [ -f "$RESPONDER_PID_FILE" ]; then
+        RESP_PID=$(cat "$RESPONDER_PID_FILE" 2>/dev/null || echo "")
+        if [ -n "$RESP_PID" ]; then
+            kill "$RESP_PID" 2>/dev/null || true
+            rm -f "$RESPONDER_PID_FILE"
+            echo -e "  ${GREEN}✓${NC} Responder daemon stopped"
+        fi
+    fi
+
+    # Kill ESCO
+    if [ -f "${VOXXXTEND_ROOT}/cache/handsfree.pid" ]; then
+        ESCO_PID=$(cat "${VOXXXTEND_ROOT}/cache/handsfree.pid" 2>/dev/null || echo "")
+        if [ -n "$ESCO_PID" ]; then
+            kill "$ESCO_PID" 2>/dev/null || true
+            rm -f "${VOXXXTEND_ROOT}/cache/handsfree.pid"
+            echo -e "  ${GREEN}✓${NC} ESCO companion stopped"
+        fi
+    fi
+
+    # Voice announcement
+    if [ -x "$SPEAK" ]; then
+        "$SPEAK" "CARNALL STARS system shut down. All agents offline." &
+    fi
+
+    echo ""
+    echo -e "${GREEN}System shutdown complete.${NC}"
+}
+
+cmd_boot() {
+    banner
+    DASHBOARD_ONLY="${1:-}"
+
+    # ── Step 1: Voice Server ──────────────────────────────────
+    echo -e "${BOLD}[1/4] Voice Server${NC}"
+    if curl -s "http://127.0.0.1:5050/health" --max-time 1 > /dev/null 2>&1; then
+        echo -e "  ${GREEN}✓${NC} Already running"
+    else
+        echo -e "  ${YELLOW}→${NC} Starting VOXXXTEND..."
+        if [ -x "${VOXXXTEND_ROOT}/bin/ensure_voice_server.sh" ]; then
+            "${VOXXXTEND_ROOT}/bin/ensure_voice_server.sh" > /dev/null 2>&1
+            sleep 1
+            if curl -s "http://127.0.0.1:5050/health" --max-time 2 > /dev/null 2>&1; then
+                echo -e "  ${GREEN}✓${NC} Voice server started"
+            else
+                echo -e "  ${YELLOW}!${NC} Voice server may still be starting..."
+            fi
+        else
+            echo -e "  ${RED}✗${NC} ensure_voice_server.sh not found"
+        fi
+    fi
+
+    # ── Step 2: Dashboard Server ──────────────────────────────
+    echo -e "${BOLD}[2/4] Dashboard Server${NC}"
+    HTTP_CODE=$(check_dashboard)
+    if [ "$HTTP_CODE" = "200" ]; then
+        echo -e "  ${GREEN}✓${NC} Already running on port ${DASHBOARD_PORT}"
+    else
+        echo -e "  ${YELLOW}→${NC} Starting dashboard..."
+        cd "$ALLSTAR_ROOT"
+        python3 "${ALLSTAR_ROOT}/lib/dashboard_server.py" --port "$DASHBOARD_PORT" > /dev/null 2>&1 &
+        DASH_PID=$!
+        # Wait for it to be ready
+        for i in $(seq 1 10); do
+            sleep 0.5
+            HTTP_CODE=$(check_dashboard)
+            if [ "$HTTP_CODE" = "200" ]; then
+                break
+            fi
+        done
+        if [ "$HTTP_CODE" = "200" ]; then
+            echo -e "  ${GREEN}✓${NC} Dashboard started (PID ${DASH_PID}, port ${DASHBOARD_PORT})"
+        else
+            echo -e "  ${RED}✗${NC} Dashboard failed to start"
+        fi
+    fi
+
+    # ── Step 3: Responder Daemon ─────────────────────────────
+    echo -e "${BOLD}[3/5] Responder Daemon${NC}"
+    RESPONDER_PID_FILE="${ALLSTAR_ROOT}/.pids/responder.pid"
+    if [ -f "$RESPONDER_PID_FILE" ] && kill -0 "$(cat "$RESPONDER_PID_FILE" 2>/dev/null)" 2>/dev/null; then
+        echo -e "  ${GREEN}✓${NC} Already running (PID $(cat "$RESPONDER_PID_FILE"))"
+    else
+        python3 "${ALLSTAR_ROOT}/bin/dashboard_responder.py" --daemon > "${ALLSTAR_ROOT}/.pids/responder.log" 2>&1 &
+        sleep 1
+        if [ -f "$RESPONDER_PID_FILE" ]; then
+            echo -e "  ${GREEN}✓${NC} Responder started (PID $(cat "$RESPONDER_PID_FILE"))"
+        else
+            echo -e "  ${YELLOW}!${NC} Responder may still be starting..."
+        fi
+    fi
+
+    # ── Step 4: Set Lead Online ───────────────────────────────
+    echo -e "${BOLD}[4/5] Roster Sync${NC}"
+    curl -s -X POST "http://localhost:${DASHBOARD_PORT}/agents/claude-lead/update" \
+        -H "Content-Type: application/json" \
+        -d '{"status": "online"}' --max-time 2 > /dev/null 2>&1
+    echo -e "  ${GREEN}✓${NC} claude-lead set ONLINE"
+
+    # ── Step 5: Open Browser ──────────────────────────────────
+    echo -e "${BOLD}[5/5] Browser${NC}"
+    if [ "$DASHBOARD_ONLY" != "--dashboard-only" ]; then
+        open "http://localhost:${DASHBOARD_PORT}" 2>/dev/null || true
+        echo -e "  ${GREEN}✓${NC} Opened http://localhost:${DASHBOARD_PORT}"
+    else
+        echo -e "  ${YELLOW}—${NC} Skipped (--dashboard-only)"
+    fi
+
+    echo ""
+    echo -e "${GREEN}${BOLD}CARNALL-STARS3X is OPERATIONAL${NC}"
+    echo -e "  Dashboard: ${CYAN}http://localhost:${DASHBOARD_PORT}${NC}"
+    echo -e "  Voice:     ${CYAN}http://127.0.0.1:5050${NC}"
+    echo ""
+
+    # Voice announcement
+    if [ -x "$SPEAK" ]; then
+        "$SPEAK" "CARNALL STARS system online. Dashboard ready at port ${DASHBOARD_PORT}." &
+    fi
+}
+
+# ── Main ──────────────────────────────────────────────────────
+
+case "${1:-}" in
+    --status|-s)
+        cmd_status
+        ;;
+    --shutdown|--stop|-k)
+        cmd_shutdown
+        ;;
+    --qwen|-q)
+        echo -e "${GOLD}${BOLD}Launching Qwen ALL-STAR mode...${NC}"
+        exec "$ALLSTAR_ROOT/bin/ALL_STAR_QWEN" "${@:2}"
+        ;;
+    --dashboard-only|-d)
+        cmd_boot --dashboard-only
+        ;;
+    --help|-h)
+        banner
+        echo "Usage: carnallstars [option]"
+        echo ""
+        echo "Options:"
+        echo "  (none)              Full system boot (voice + dashboard + browser)"
+        echo "  --qwen              Launch Qwen ALL-STAR mode (Jadakiss lead)"
+        echo "  --dashboard-only    Start without opening browser"
+        echo "  --status            Show current system status"
+        echo "  --shutdown          Graceful shutdown of everything"
+        echo "  --help              Show this help"
+        echo ""
+        echo "Qwen ALL-STAR: all_star_qwen [N] [--voxxx] [project_dir]"
+        echo ""
+        echo "Install globally:"
+        echo "  ln -sf ~/CODE/05_DEPLOYING/CARNALLSTAR3X/bin/carnallstars /usr/local/bin/carnallstars"
+        ;;
+    *)
+        cmd_boot
+        ;;
+esac

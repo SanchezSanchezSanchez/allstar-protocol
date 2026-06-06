@@ -1,0 +1,10 @@
+# Gemma 4 Eval Harness — minimal dependencies
+# Core (already in pyproject.toml base deps):
+#   torch, transformers, safetensors, pyyaml, numpy
+
+# Eval-specific (add if not already present):
+scipy>=1.11.0          # for advanced statistical analysis in reports
+nltk>=3.8.0            # for additional text metrics (optional, BLEU fallback)
+rouge-score>=0.1.2     # for ROUGE metric validation (optional)
+tabulate>=0.9.0        # for CLI table output in comparison reports
+rich>=13.0.0           # for formatted CLI output

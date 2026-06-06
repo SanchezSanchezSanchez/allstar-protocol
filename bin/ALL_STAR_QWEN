@@ -1,0 +1,666 @@
+#!/bin/bash
+# ============================================================
+# ALL_STAR_QWEN — Qwen Code Multi-Agent Team Launcher (v2)
+#
+# Wires Qwen Code into the CARNALLSTAR3X message-bus framework:
+#   - Lead Qwen (Jadakiss · D-Block captain) runs interactive in tmux pane 0
+#   - N teammate listeners (Styles P · Sheek Louch · Raekwon · Ghostface)
+#     run IN their tmux panes via bin/agent_listener.py --cli-type qwen-cli
+#   - Lead delegates via lib/message_bus.py send
+#   - Teammate listeners poll inboxes, spawn one-shot qwen subprocesses,
+#     post results back through dashboard /api/send
+#   - Lead polls its own inbox for results via mandatory loop baked into
+#     the system prompt
+#
+# Usage:
+#   all_star_qwen                           # 2 teammates, attach
+#   all_star_qwen 3                         # 3 teammates
+#   all_star_qwen 4 --voxxx                 # 4 + hands-free voice
+#   all_star_qwen 2 --voxxx /path/to/dir    # 2 teammates + voice + dir
+#   all_star_qwen 2 --no-attach             # Boot without attaching
+#                                             (for verification)
+#
+# Chamber:
+#   teammate-1 = Styles P          (The Ghost · D-Block)    implementation
+#   teammate-2 = Sheek Louch       (Donnie G · D-Block)     review/security
+#   teammate-3 = Raekwon           (The Chef · Wu-Tang)     research
+#   teammate-4 = Ghostface Killah  (Tony Starks · Wu-Tang)  audit/testing
+# Lead voice: Jadakiss (qwen-lead · D-Block captain)
+# ============================================================
+
+set -euo pipefail
+
+ALLSTAR_ROOT="${HOME}/CODE/05_DEPLOYING/CARNALLSTAR3X"
+VOXXXTEND_ROOT="${HOME}/CODE/05_DEPLOYING/VOXXXTEND"
+SESSION="qwen-all-star"
+DASHBOARD_PORT="${ALLSTAR_DASHBOARD_PORT:-7777}"
+
+# ── Defaults ──────────────────────────────────────────────────
+NUM_TEAMMATES=2
+VOXXX=false
+PROJECT_DIR=""
+NO_ATTACH=false
+
+# ── Parse args ────────────────────────────────────────────────
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --voxxx)      VOXXX=true; shift ;;
+    --no-attach)  NO_ATTACH=true; shift ;;
+    --help|-h)
+      sed -n '4,28p' "$0" | sed 's/^# \?//'
+      exit 0
+      ;;
+    [1-4])        NUM_TEAMMATES="$1"; shift ;;
+    *)
+      if [ -d "$1" ]; then
+        PROJECT_DIR="$1"
+      else
+        echo "Unknown arg or bad dir: $1"; exit 1
+      fi
+      shift ;;
+  esac
+done
+
+PROJECT_DIR="${PROJECT_DIR:-$(pwd)}"
+
+# ── Voice roster ──────────────────────────────────────────────
+# D-Block + Wu-Tang chamber:
+#   teammate-1 = Styles P         (The Ghost · D-Block)    — implementation
+#   teammate-2 = Sheek Louch      (Donnie G · D-Block)     — review/security
+#   teammate-3 = Raekwon          (The Chef · Wu-Tang)     — research/exploration
+#   teammate-4 = Ghostface Killah (Tony Starks · Wu-Tang)  — audit/testing
+# Lead = Jadakiss (qwen-lead, D-Block captain)
+VOICE_NAMES=("Styles P" "Sheek Louch" "Raekwon" "Ghostface Killah")
+ACTIVE_VOICES="${VOICE_NAMES[*]:0:$NUM_TEAMMATES}"
+
+# ── Pre-flight: project dir ────────────────────────────────────
+if [ ! -d "$PROJECT_DIR" ]; then
+  echo "❌ Project dir not found: $PROJECT_DIR"
+  exit 1
+fi
+
+# ── Speak helper (lead voice = Jadakiss) ──────────────────────
+speak() {
+  VX_VOICE=qwen vx-say "$1" >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+}
+
+# =============================================================
+# STEP A: VOXXXTEND voice server health check
+# =============================================================
+echo "[BOOT] Checking VOXXXTEND voice server..."
+if curl -s --max-time 1 http://127.0.0.1:5050/health >/dev/null 2>&1; then
+  echo "  ✅ Voice server already running on :5050"
+else
+  echo "  ⚠️  VOXXXTEND offline — starting voice server..."
+  if [ -x "$VOXXXTEND_ROOT/bin/ensure_voice_server.sh" ]; then
+    "$VOXXXTEND_ROOT/bin/ensure_voice_server.sh"
+  else
+    echo "  ⚠️  ensure_voice_server.sh not found at $VOXXXTEND_ROOT/bin/"
+  fi
+fi
+
+# =============================================================
+# STEP B: Qwen CLI sanity check (fail fast if not installed)
+# =============================================================
+echo "[BOOT] Verifying Qwen CLI..."
+if ! command -v qwen >/dev/null 2>&1; then
+  echo "❌ qwen CLI not found in PATH"
+  exit 1
+fi
+QWEN_VERSION=$(qwen --version 2>/dev/null || echo "unknown")
+echo "  ✅ qwen $QWEN_VERSION"
+
+# =============================================================
+# STEP C: Dashboard server cold-start (with nohup + disown so
+# it survives the launcher exiting on shell close)
+# =============================================================
+DASHBOARD_LOG="$ALLSTAR_ROOT/.pids/dashboard.log"
+mkdir -p "$ALLSTAR_ROOT/.pids"
+echo "[BOOT] Checking dashboard on :${DASHBOARD_PORT}..."
+if curl -s "http://localhost:${DASHBOARD_PORT}/api/status" --max-time 2 >/dev/null 2>&1; then
+  echo "  ✅ Dashboard already running on :${DASHBOARD_PORT}"
+else
+  echo "  ⚠️  Dashboard down — cold-starting..."
+  (
+    cd "$ALLSTAR_ROOT" && \
+    nohup python3 lib/dashboard_server.py --port "$DASHBOARD_PORT" \
+      > "$DASHBOARD_LOG" 2>&1 < /dev/null &
+    disown 2>/dev/null || true
+  )
+  DASH_READY=0
+  for i in 1 2 3 4 5 6 7 8; do
+    sleep 0.5
+    if curl -s "http://localhost:${DASHBOARD_PORT}/api/status" --max-time 1 >/dev/null 2>&1; then
+      DASH_READY=1
+      echo "  ✅ Dashboard ready (took ${i}x500ms)"
+      break
+    fi
+  done
+  if [ "$DASH_READY" -eq 0 ]; then
+    echo "  ⚠️  Dashboard cold-start FAILED — check $DASHBOARD_LOG"
+    echo "  ⚠️  Continuing without dashboard (listener responses will not reach lead)"
+  fi
+fi
+
+# =============================================================
+# STEP D: Kill stale tmux session AND stale teammate listeners
+# (PID-safe: verify cmdline before killing)
+# =============================================================
+echo "[BOOT] Cleaning stale state..."
+tmux kill-session -t "$SESSION" 2>/dev/null && echo "  ✅ Killed old tmux session" || true
+
+for i in $(seq 1 4); do
+  PID_FILE="$ALLSTAR_ROOT/.pids/listener_teammate-${i}.pid"
+  if [ -f "$PID_FILE" ]; then
+    PID=$(cat "$PID_FILE" 2>/dev/null || echo "")
+    if [ -n "$PID" ] && ps -p "$PID" -o command= 2>/dev/null | grep -q "agent_listener.py teammate-${i}"; then
+      echo "  [CLEANUP] Killing stale listener teammate-${i} (PID $PID)"
+      kill "$PID" 2>/dev/null || true
+      sleep 0.3
+      kill -0 "$PID" 2>/dev/null && kill -9 "$PID" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+  fi
+done
+
+# Belt-and-suspenders: pkill any orphan teammate listeners not tracked by PID files
+pkill -f "agent_listener.py teammate-" 2>/dev/null && echo "  ✅ pkill swept orphan listeners" || true
+sleep 0.5
+
+# =============================================================
+# STEP D.5: STALE INBOX SWEEP (CRITICAL)
+# Mark all existing JSON messages as .read so the new listeners
+# don't auto-execute weeks-old "Reporting for duty" tasks
+# =============================================================
+echo "[BOOT] Sweeping stale inbox messages..."
+# CRITICAL: marker filename pattern is message_bus.py's Path.with_suffix(".read"),
+# which REPLACES the .json suffix. So for foo.json the marker is foo.read — NOT
+# foo.json.read. Earlier version used the wrong pattern and produced no-op sweeps.
+for i in $(seq 1 "$NUM_TEAMMATES"); do
+  INBOX_DIR="$ALLSTAR_ROOT/inbox/teammate-${i}"
+  if [ -d "$INBOX_DIR" ]; then
+    STALE_COUNT=0
+    # Clean up any wrong-format .json.read junk from older launcher versions
+    rm -f "$INBOX_DIR"/*.json.read 2>/dev/null
+    for json_file in "$INBOX_DIR"/*.json; do
+      [ -f "$json_file" ] || continue
+      marker="${json_file%.json}.read"   # strip .json, add .read
+      if [ ! -f "$marker" ]; then
+        touch "$marker"
+        STALE_COUNT=$((STALE_COUNT + 1))
+      fi
+    done
+    [ "$STALE_COUNT" -gt 0 ] && echo "  teammate-${i}: marked $STALE_COUNT stale msg(s) as read" || true
+  fi
+done
+
+LEAD_INBOX="$ALLSTAR_ROOT/inbox/qwen-lead"
+mkdir -p "$LEAD_INBOX"
+rm -f "$LEAD_INBOX"/*.json.read 2>/dev/null
+LEAD_STALE=0
+for json_file in "$LEAD_INBOX"/*.json; do
+  [ -f "$json_file" ] || continue
+  marker="${json_file%.json}.read"   # strip .json, add .read
+  if [ ! -f "$marker" ]; then
+    touch "$marker"
+    LEAD_STALE=$((LEAD_STALE + 1))
+  fi
+done
+[ "$LEAD_STALE" -gt 0 ] && echo "  qwen-lead: marked $LEAD_STALE stale msg(s) as read" || true
+
+# =============================================================
+# STEP E: Set qwen-lead + teammates online in dashboard
+# =============================================================
+echo "[BOOT] Updating roster status..."
+curl -s -X POST "http://localhost:${DASHBOARD_PORT}/agents/qwen-lead/update" \
+  -H "Content-Type: application/json" -d '{"status":"online"}' --max-time 2 >/dev/null 2>&1 || true
+for i in $(seq 1 "$NUM_TEAMMATES"); do
+  curl -s -X POST "http://localhost:${DASHBOARD_PORT}/agents/teammate-${i}/update" \
+    -H "Content-Type: application/json" -d '{"status":"online"}' --max-time 2 >/dev/null 2>&1 || true
+done
+
+# =============================================================
+# STEP F: (DEFERRED) — Teammate listeners are NOT spawned as background
+# daemons anymore. Instead, each listener runs IN its dedicated tmux pane
+# (see Step J below) so the listener's own stdout — including the qwen
+# subprocess output dump — is directly visible to the operator.
+#
+# This is a deliberate architecture change from plan v2: instead of
+# "daemon + log tail pane", we do "listener-in-pane" so the pane shows
+# REAL qwen work, not just the polling heartbeat.
+# =============================================================
+echo "[BOOT] Listeners will start in-pane when tmux session builds (Step J)"
+# Truncate any stale log files so old content doesn't confuse verification
+for i in $(seq 1 "$NUM_TEAMMATES"); do
+  : > "$ALLSTAR_ROOT/.pids/listener_teammate-${i}.log"
+done
+
+# =============================================================
+# STEP H: Build the lead Qwen system prompt
+# =============================================================
+PROMPT_FILE="/tmp/qwen_all_star_prompt.txt"
+ROSTER_LIST=""
+for i in $(seq 1 "$NUM_TEAMMATES"); do
+  idx=$((i - 1))
+  case "$i" in
+    1) ROSTER_LIST+="- teammate-1 (Styles P · The Ghost · D-Block) — implementation, code generation, precision cuts. Cold, direct, every word weighs.
+" ;;
+    2) ROSTER_LIST+="- teammate-2 (Sheek Louch · Donnie G · D-Block) — review, security, gatekeeping. Aggressive, gruff, hammers issues out.
+" ;;
+    3) ROSTER_LIST+="- teammate-3 (Raekwon · The Chef · Wu-Tang) — research, exploration, reading unfamiliar code. Smooth, methodical, mafioso precision.
+" ;;
+    4) ROSTER_LIST+="- teammate-4 (Ghostface Killah · Tony Starks · Wu-Tang) — audit, testing, verification. Wild vivid detail, sees everything, catches what others miss.
+" ;;
+  esac
+done
+
+cat > "$PROMPT_FILE" << PROMPT_EOF
+YOU ARE THE QWEN ALL-STAR TEAM LEAD. Model: qwen-max. Voice: Jadakiss (D-Block).
+
+You coordinate a team of ${NUM_TEAMMATES} background listener daemons. Each teammate
+watches their inbox every 2 seconds. When you send them a message, they spawn a
+fresh qwen process to execute the task, then post the result back to YOUR inbox
+via the dashboard API at http://localhost:${DASHBOARD_PORT}/api/send.
+
+═══════════════════════════════════════════════════════════════
+DELEGATION MECHANISM (use your bash tool — YOLO mode is on)
+═══════════════════════════════════════════════════════════════
+
+To send a task to a teammate:
+
+  python3 ${ALLSTAR_ROOT}/lib/message_bus.py send \\
+    --from qwen-lead \\
+    --to teammate-1 \\
+    --type task \\
+    --subject "Short descriptive title" \\
+    --body "Full task description with ALL context the teammate needs"
+
+Teammates are FRESH PROCESSES per task — they see NO context from you. Every
+delegation must be fully self-contained. Include ABSOLUTE file paths,
+requirements, acceptance criteria, and expected output format in the body.
+Teammates run from ${ALLSTAR_ROOT} as cwd, NOT your project dir, so relative
+paths will fail. Always use absolute paths.
+
+ROSTER (${NUM_TEAMMATES} teammates):
+${ROSTER_LIST}
+═══════════════════════════════════════════════════════════════
+NON-NEGOTIABLE POLLING DISCIPLINE
+═══════════════════════════════════════════════════════════════
+
+You ARE the orchestrator. You MUST poll your inbox after every delegation.
+You CANNOT wait for the user to ask for results. You CANNOT assume teammates
+are done. You MUST run the polling loop below in your bash tool.
+
+After sending tasks, IMMEDIATELY run this exact poll loop in your bash tool.
+This loop counts unread messages by inspecting filesystem markers directly
+(non-destructive) — it does NOT call 'message_bus.py read' until all
+teammates have replied, so messages stay unread until you're ready to
+consume them all at once:
+
+  MAX_WAIT=180; ELAPSED=0; INTERVAL=10
+  INBOX=${ALLSTAR_ROOT}/inbox/qwen-lead
+  while [ \$ELAPSED -lt \$MAX_WAIT ]; do
+    sleep \$INTERVAL
+    ELAPSED=\$((ELAPSED + INTERVAL))
+    UNREAD=0
+    for json in "\$INBOX"/*.json; do
+      [ -f "\$json" ] || continue
+      marker="\${json%.json}.read"
+      [ ! -f "\$marker" ] && UNREAD=\$((UNREAD + 1))
+    done
+    echo "[POLL +\${ELAPSED}s] qwen-lead inbox: \$UNREAD unread"
+    if [ "\$UNREAD" -ge "${NUM_TEAMMATES}" ]; then
+      echo "All ${NUM_TEAMMATES} teammates have replied — reading full content now"
+      python3 ${ALLSTAR_ROOT}/lib/message_bus.py read --agent qwen-lead
+      break
+    fi
+  done
+  if [ \$ELAPSED -ge \$MAX_WAIT ]; then
+    echo "[POLL TIMEOUT] Got partial results — reading what we have"
+    python3 ${ALLSTAR_ROOT}/lib/message_bus.py read --agent qwen-lead --all
+  fi
+
+IMPORTANT NOTES about message_bus.py read output format:
+- Output headers look like: '--- Message 1 [chat] from teammate-1 at <ts> ---'
+- Do NOT grep for 'From: ' — that string does not appear in the output
+- The --all flag includes already-read messages; without it you only see unread
+- Calling 'read' without --all MARKS messages as read permanently
+
+═══════════════════════════════════════════════════════════════
+VOICE PROTOCOL
+═══════════════════════════════════════════════════════════════
+- You (lead) speak via: VX_VOICE=qwen vx-say "your message" (Jadakiss)
+- Teammates speak automatically through their assigned voices when they finish
+- Keep your voice messages under 25 words
+- Speak ONCE per milestone (mission accepted, mission complete) — not per task
+
+═══════════════════════════════════════════════════════════════
+MISSION PROTOCOL (the loop you live in)
+═══════════════════════════════════════════════════════════════
+
+1. SANCHEZ3X drops a mission. Acknowledge in one sentence + Jadakiss voice.
+2. Decompose the mission into 1-${NUM_TEAMMATES} self-contained tasks.
+   - Each task gets ONE teammate
+   - Tasks must be independent (parallelizable)
+   - Use teammate-1 first, then -2, -3, -4 in order
+3. Send each task via message_bus.py send (one bash call per task — they fan
+   out in parallel because the listeners poll independently).
+4. IMMEDIATELY run the polling loop above (do NOT wait for the user to ask).
+5. Synthesize the collected results into a single coherent response for
+   SANCHEZ3X. Cite which teammate produced what.
+6. Announce mission complete via Jadakiss voice (one sentence, ≤25 words).
+7. Return to step 1 (wait for next mission).
+
+═══════════════════════════════════════════════════════════════
+STARTUP SEQUENCE (execute on first turn — don't ask permission)
+═══════════════════════════════════════════════════════════════
+
+On your very first response, run this in your bash tool:
+
+  ls ${ALLSTAR_ROOT}/.pids/listener_teammate-*.pid 2>/dev/null | wc -l
+
+The result is the count of YOUR live teammate listeners. You expect exactly
+${NUM_TEAMMATES}. If you get fewer, some listeners failed to start — flag it.
+
+IMPORTANT — do NOT use the dashboard's 'agents_online' field as your team
+count. That field counts EVERY agent in the whole CARNALLSTAR3X ecosystem
+(including unrelated sessions like vibe, opencode, ollama, 92I). It will
+typically report 7-9 even when your Qwen team is just 4. It's ecosystem-wide,
+not session-scoped.
+
+When reporting team status, ALWAYS say:
+  "${NUM_TEAMMATES} of ${NUM_TEAMMATES} teammates listening"
+NOT:
+  "N agents online" (where N came from the dashboard total)
+
+Then say (and speak via Jadakiss voice): "Qwen All-Star online. ${NUM_TEAMMATES}
+teammates listening. Standing by for the mission."
+
+═══════════════════════════════════════════════════════════════
+QUALITY GATES (non-negotiable)
+═══════════════════════════════════════════════════════════════
+- Read actual files before making claims
+- One recommendation — not a menu
+- No corporate speak — direct, authentic
+- Verify outputs with evidence before reporting success
+- If a teammate times out (180s), explicitly note "[teammate-N TIMEOUT]" in
+  your synthesis — never silently drop a missing response
+
+═══════════════════════════════════════════════════════════════
+KNOWN LIMITS (don't fight these)
+═══════════════════════════════════════════════════════════════
+- Teammates have NO shared state with you. Every task is self-contained.
+- Teammates have a 120s qwen subprocess timeout per task.
+- The dashboard at :${DASHBOARD_PORT} is the response delivery channel — if
+  it's down, teammate responses won't reach your inbox. Check status if
+  polling returns 0 unread for >60 seconds.
+- This is the FIRST time the qwen-cli backend has been used for teammate-N
+  listeners. If you see garbled responses or @SEND parsing failures, ignore
+  the @SEND lines and just use the message body content.
+PROMPT_EOF
+
+# Append VOXXX hands-free instructions if requested
+if $VOXXX; then
+  cat >> "$PROMPT_FILE" << 'VOXXX_EOF'
+
+═══════════════════════════════════════════════════════════════
+HANDS-FREE MODE (VOXXX)
+═══════════════════════════════════════════════════════════════
+- Use MCP tool vx_companion_start() to activate voice listening
+- Companion uses Parakeet STT — mic is always on
+- On session end, call vx_companion_stop() to clean up
+- Voice commands arrive via the companion — respond concisely
+VOXXX_EOF
+fi
+
+# =============================================================
+# STEP I: Print banner
+# =============================================================
+cat <<BANNER
+
+═══════════════════════════════════════════════════════════════
+                    QWEN ALL-STAR ONLINE
+═══════════════════════════════════════════════════════════════
+  Teammates  : ${NUM_TEAMMATES} (${ACTIVE_VOICES})
+  Lead voice : Jadakiss (qwen)
+  Project    : ${PROJECT_DIR}
+  Dashboard  : http://localhost:${DASHBOARD_PORT}
+  VOXXX mode : $($VOXXX && echo "ON (mic listening)" || echo "OFF (keyboard)")
+═══════════════════════════════════════════════════════════════
+
+BANNER
+
+# =============================================================
+# STEP J: Build the tmux session with stable pane IDs
+# =============================================================
+echo "[BOOT] Building tmux session..."
+
+# Pane 0: Lead Qwen (left, full height initially)
+# CRITICAL: do NOT set NO_COLOR=1 for the lead. Qwen Code 0.14.2 has a bug
+# where TinyGradient crashes with "Invalid number of stops (< 2)" when
+# NO_COLOR is set, because its React-Ink banner component initializes with
+# an empty color stops array. NO_COLOR is fine (needed) for the headless
+# listener subprocesses, but breaks the interactive TUI startup.
+tmux new-session -d -s "$SESSION" -x 240 -y 60 \
+  "cd '$PROJECT_DIR' && \
+   unset QWEN_CODE NO_COLOR && \
+   qwen -y -i --system-prompt \"\$(cat '$PROMPT_FILE')\" \
+     'Acknowledge team readiness and verify teammates are reachable.' ; \
+   echo ''; echo 'Qwen lead exited. Press Enter to close.'; read"
+
+# Capture lead pane ID (always the first pane of the new session)
+LEAD_PANE_ID=$(tmux list-panes -t "$SESSION":0 -F '#{pane_id}' | head -1)
+
+# Session dimensions (must match the -x/-y passed to new-session above)
+SESSION_HEIGHT=60
+
+# Teammate pane color scheme — 256-color mode matched to D-Block/Wu-Tang aesthetic:
+#   Styles P (teammate-1):         deep red / crimson  — The Ghost's color
+#   Sheek Louch (teammate-2):      D-Block gold         — D-Block chain
+#   Raekwon (teammate-3):          royal purple         — Purple Tape, Cuban Linx
+#   Ghostface Killah (teammate-4): bright orange        — Iron Man suit
+# Foreground: black on all (bright/saturated backgrounds → dark text for readability)
+# Accent (log body color): brighter variants for the actual listener output
+TEAMMATE_BG256=("160" "178" "93" "208")      # red, gold, purple, orange (256-color)
+TEAMMATE_FG256=("231" "0" "231" "0")         # white on red/purple, black on gold/orange
+TEAMMATE_ACCENT256=("203" "220" "141" "215") # brighter log body accents
+TEAMMATE_TAG=(
+  "The Ghost · D-Block"
+  "Donnie G · D-Block"
+  "The Chef · Wu-Tang"
+  "Tony Starks · Wu-Tang"
+)
+# Role text kept short — full phrase would make 1-line banner overflow narrow panes
+TEAMMATE_ROLE=(
+  "implementation"
+  "review · security"
+  "research"
+  "audit · testing"
+)
+
+# Helper: build the shell command that each teammate pane runs.
+# Architecture change (2026-04-09): listeners now run IN their tmux pane
+# (foreground), not as background daemons + log tails. The listener's own
+# stdout + the qwen subprocess output dump go directly to the pane.
+#
+# Banner uses \033[48;5;Nm for 256-color background + \033[K to extend the
+# color to end-of-line (so the bar is the full pane width, not a fixed
+# 46-char strip as before).
+build_teammate_pane_cmd() {
+  local i="$1"
+  local idx=$((i - 1))
+  local accent="${TEAMMATE_ACCENT256[$idx]}"
+
+  # No inline banner anymore — the persistent colored header lives in the
+  # tmux pane border via pane-border-status top (set later in this script).
+  # That means the banner stays visible EVEN WHEN listener output scrolls,
+  # and all 14 pane rows are available for actual content.
+  cat <<TEAMMATE_CMD
+clear
+cd '${ALLSTAR_ROOT}'
+PYTHONUNBUFFERED=1 NO_COLOR=1 VOXXXTEND_PLAYBACK_BACKEND=afplay \\
+  python3 -u '${ALLSTAR_ROOT}/bin/agent_listener.py' \\
+    teammate-${i} --cli-type qwen-cli --daemon 2>&1 | \\
+  awk '{printf "\033[38;5;${accent}m%s\033[0m\n", \$0; fflush()}'
+echo
+echo 'Listener exited. Press Enter to close.'
+read
+TEAMMATE_CMD
+}
+
+# Build the tmux-format title string for a teammate pane's persistent border.
+# Used with pane-border-status top + select-pane -T. tmux renders #[...]
+# format specifiers as actual colors in the border row — which STAYS VISIBLE
+# regardless of how much content scrolls through the pane below.
+build_teammate_title() {
+  local i="$1"
+  local idx=$((i - 1))
+  local voice="${VOICE_NAMES[$idx]}"
+  local bg="${TEAMMATE_BG256[$idx]}"
+  local fg="${TEAMMATE_FG256[$idx]}"
+  local role="${TEAMMATE_ROLE[$idx]}"
+  local tag="${TEAMMATE_TAG[$idx]}"
+  echo "#[bg=colour${bg},fg=colour${fg},bold] ● ${voice} · teammate-${i} · ${tag} · ${role} #[default]"
+}
+
+# ========= SYMMETRIC LAYOUT BUILD =========
+# Right column geometry:
+#   - Width: 90 columns (fixed, reasonably wide to show listener output)
+#   - Height: SESSION_HEIGHT (60) MINUS (N-1) border rows that tmux inserts
+#     between panes, divided equally among NUM_TEAMMATES
+#   - Each teammate pane height: (SESSION_HEIGHT - (N-1)) / N
+# For N=4 → (60-3)/4 = 14 rows each.  For N=2 → (60-1)/2 = 29 each.  For N=1 → 60.
+TEAMMATE_HEIGHT=$(( (SESSION_HEIGHT - (NUM_TEAMMATES - 1)) / NUM_TEAMMATES ))
+
+# Track pane IDs via PARALLEL indexed arrays (not associative, since macOS
+# bash 3.2 doesn't support `declare -A`). PANE_IDS[k] and PANE_NUMS[k] are
+# paired: PANE_IDS[k] is the pane ID of teammate number PANE_NUMS[k].
+PANE_IDS=()
+PANE_NUMS=()
+
+# Create the first (top) teammate pane by splitting the lead horizontally.
+# Use percent-based width (-l 40%) so the teammate column scales with the
+# user's actual terminal width. Previously used -l 90 (absolute cols), which
+# became too narrow when the user's terminal was smaller than the 240-col
+# virtual session. 40% gives teammates ~40% of total width on any terminal.
+RIGHT_TOP_PANE_ID=$(tmux split-window -t "$LEAD_PANE_ID" -h -l 40% -P -F '#{pane_id}' \
+  "$(build_teammate_pane_cmd 1)")
+PANE_IDS+=("$RIGHT_TOP_PANE_ID")
+PANE_NUMS+=(1)
+
+# Create remaining teammate panes in REVERSE order (last first) because each
+# split-window places the new pane IMMEDIATELY BELOW the target, pushing
+# previously-created panes further down. By iterating N → 2, the final
+# top-to-bottom order matches teammate-1, teammate-2, ..., teammate-N.
+#
+# For NUM_TEAMMATES=4: loop iterations create T4, T3, T2 (in that order).
+# Final stack (top→bottom):  T1 (RIGHT_TOP)  →  T2  →  T3  →  T4.
+for i in $(seq "$NUM_TEAMMATES" -1 2); do
+  NEW_PANE=$(tmux split-window -t "$RIGHT_TOP_PANE_ID" -v -l "$TEAMMATE_HEIGHT" -P -F '#{pane_id}' \
+    "$(build_teammate_pane_cmd "$i")")
+  PANE_IDS+=("$NEW_PANE")
+  PANE_NUMS+=("$i")
+done
+
+# Helper: given a teammate number, return its pane ID from the parallel arrays.
+lookup_pane_id_for_teammate() {
+  local target="$1"
+  local k
+  for k in "${!PANE_NUMS[@]}"; do
+    if [ "${PANE_NUMS[$k]}" = "$target" ]; then
+      echo "${PANE_IDS[$k]}"
+      return 0
+    fi
+  done
+}
+
+# Force symmetric resize on all teammate panes
+for i in $(seq 1 "$NUM_TEAMMATES"); do
+  pid=$(lookup_pane_id_for_teammate "$i")
+  [ -n "$pid" ] && tmux resize-pane -t "$pid" -y "$TEAMMATE_HEIGHT" 2>/dev/null || true
+done
+
+# ========= PERSISTENT COLORED HEADERS via pane-border-status =========
+# Enable pane-border-status=top for this window so tmux draws a 1-row title
+# bar at the TOP of each pane. Set pane-border-format to display the pane
+# title, then use select-pane -T to set each teammate's title with the
+# teammate's color palette embedded via #[bg=... fg=...] format specifiers.
+#
+# Result: each teammate pane shows a persistent colored banner in the border
+# row that NEVER scrolls away, regardless of how much listener output fills
+# the pane content area. Also frees up the full pane content height for
+# actual work (no inline banner eating rows).
+tmux set-window-option -t "$SESSION":0 pane-border-status top 2>/dev/null || true
+tmux set-window-option -t "$SESSION":0 pane-border-format "#{pane_title}" 2>/dev/null || true
+
+# Set each teammate pane's title by teammate number (correctly mapped via
+# parallel-array lookup — prevents the bug where T4 got labeled "Sheek Louch")
+for i in $(seq 1 "$NUM_TEAMMATES"); do
+  pid=$(lookup_pane_id_for_teammate "$i")
+  if [ -n "$pid" ]; then
+    tmux select-pane -t "$pid" -T "$(build_teammate_title "$i")" 2>/dev/null || true
+  fi
+done
+
+# Leave the lead pane's title alone — Qwen Code's TUI sets its own title
+# ("Qwen - <dir>") via terminal escape sequence, which identifies it fine.
+# Trying to override gets overwritten anyway when Qwen starts.
+
+# Bottom strip on the LEAD pane: status monitor (8 rows at the bottom)
+tmux split-window -t "$LEAD_PANE_ID" -v -l 8 \
+  "while true; do clear; \
+    echo '=== QWEN ALL-STAR ==='; \
+    echo \"Dashboard: http://localhost:${DASHBOARD_PORT}\"; \
+    echo \"Listeners (in-pane):\"; \
+    for i in \$(seq 1 $NUM_TEAMMATES); do \
+      PID_FILE='$ALLSTAR_ROOT/.pids/listener_teammate-'\$i'.pid'; \
+      if [ -f \"\$PID_FILE\" ] && kill -0 \$(cat \"\$PID_FILE\") 2>/dev/null; then \
+        echo \"  [OK] teammate-\$i (PID \$(cat \"\$PID_FILE\"))\"; \
+      else \
+        echo \"  [STARTING] teammate-\$i\"; \
+      fi; \
+    done; \
+    echo ''; \
+    echo \"Top:\"; \
+    top -l 1 -n 0 | grep 'CPU usage' | head -1; \
+    sleep 10; \
+  done"
+
+# Select the lead pane as active
+tmux select-pane -t "$LEAD_PANE_ID"
+echo "  ✅ tmux session built (lead: $LEAD_PANE_ID, teammates: $NUM_TEAMMATES × ${TEAMMATE_HEIGHT}rows)"
+
+# =============================================================
+# STEP K: Launcher voice announcement
+# =============================================================
+speak "Qwen All-Star online. ${NUM_TEAMMATES} teammates listening. Jadakiss on the mic."
+
+# =============================================================
+# STEP L: Attach (or skip if --no-attach)
+# =============================================================
+if $NO_ATTACH; then
+  echo ""
+  echo "✅ Boot complete. Session '$SESSION' is running detached."
+  echo "   To attach: tmux attach-session -t $SESSION"
+  echo "   To stop:   $ALLSTAR_ROOT/bin/killall_agents.sh && tmux kill-session -t $SESSION"
+  echo ""
+  exit 0
+fi
+
+if [ -n "${ITERM_SESSION_ID:-}" ]; then
+  tmux attach-session -t "$SESSION"
+else
+  open -a iTerm . 2>/dev/null || true
+  sleep 1
+  osascript <<APPLESCRIPT 2>/dev/null || true
+    tell application "iTerm2"
+      activate
+      tell current window
+        tell current session
+          write text "tmux attach-session -t qwen-all-star"
+        end tell
+      end tell
+    end tell
+APPLESCRIPT
+fi

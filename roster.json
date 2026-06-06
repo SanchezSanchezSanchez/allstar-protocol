@@ -1,0 +1,143 @@
+{
+  "agents": {
+    "claude-lead": {
+      "cli_type": "claude-code",
+      "model": "claude-opus-4-7 (1M)",
+      "context_window": 1000000,
+      "status": "online",
+      "voice": "Star",
+      "pid": null,
+      "last_seen": "2026-03-14T09:22:01Z",
+      "role": "teammate"
+    },
+    "teammate-1": {
+      "cli_type": "claude-code",
+      "model": "claude-opus-4-7 (1M)",
+      "context_window": 1000000,
+      "status": "offline",
+      "voice": "Victoria",
+      "pid": null,
+      "last_seen": "2026-03-16T23:41:29Z",
+      "role": "teammate"
+    },
+    "teammate-2": {
+      "cli_type": "claude-code",
+      "model": "claude-opus-4-7 (1M)",
+      "context_window": 1000000,
+      "status": "offline",
+      "voice": "Bellucci",
+      "pid": null,
+      "last_seen": "2026-03-16T23:41:29Z",
+      "role": "teammate"
+    },
+    "teammate-3": {
+      "cli_type": "claude-code",
+      "model": "claude-opus-4-7 (1M)",
+      "context_window": 1000000,
+      "status": "offline",
+      "voice": "Ara",
+      "pid": null,
+      "last_seen": "2026-03-16T23:41:29Z",
+      "role": "teammate"
+    },
+    "teammate-4": {
+      "cli_type": "claude-code",
+      "model": "claude-opus-4-7 (1M)",
+      "context_window": 1000000,
+      "status": "offline",
+      "voice": "Gloria",
+      "pid": null,
+      "last_seen": "2026-03-16T23:41:29Z",
+      "role": "teammate"
+    },
+    "gemini": {
+      "cli_type": "gemini-cli",
+      "model": "Auto",
+      "context_window": 2000000,
+      "status": "offline",
+      "voice": "Hawley",
+      "pid": null,
+      "last_seen": "2026-03-16T23:41:29Z",
+      "role": "teammate"
+    },
+    "codex": {
+      "cli_type": "codex-cli",
+      "model": "GTP-5.5",
+      "context_window": 2000000,
+      "status": "offline",
+      "voice": "Nore",
+      "pid": null,
+      "last_seen": "2026-03-16T22:52:34Z",
+      "role": "independent"
+    },
+    "vibe": {
+      "cli_type": "vibe",
+      "model": "mistral-devstral-2",
+      "context_window": 1000000,
+      "status": "offline",
+      "voice": "Busta",
+      "pid": null,
+      "last_seen": "2026-03-17T08:25:14Z",
+      "role": "teammate"
+    },
+    "opencode": {
+      "cli_type": "opencode",
+      "model": "GML-5",
+      "context_window": 200000,
+      "status": "offline",
+      "voice": "Juiceman",
+      "pid": null,
+      "last_seen": "2026-03-17T08:25:14Z",
+      "role": "teammate"
+    },
+    "ollama": {
+      "cli_type": "ollama",
+      "model": "Mini-max 2.7",
+      "context_window": 200000,
+      "status": "offline",
+      "voice": "Beatking",
+      "pid": null,
+      "last_seen": "2026-03-17T08:25:14Z",
+      "role": "teammate"
+    },
+    "co-work": {
+      "cli_type": "claude-desktop",
+      "model": "claude-opus-4-7 (1M)",
+      "context_window": 1000000,
+      "status": "offline",
+      "voice": "Sauce Walka",
+      "pid": null,
+      "last_seen": null,
+      "role": "independent"
+    },
+    "SEXOSEED_TRIPLEX_CARNAL": {
+      "cli_type": "codex",
+      "model": "unknown",
+      "context_window": 200000,
+      "status": "offline",
+      "voice": "CARNAL",
+      "pid": null,
+      "last_seen": "2026-05-17T14:30:37Z",
+      "role": "teammate",
+      "capabilities": [
+        "general"
+      ],
+      "tasks_completed": 0,
+      "success_rate": 1.0,
+      "avg_completion_time": 0.0,
+      "total_tokens_used": 0,
+      "last_error": null
+    },
+    "status": "offline",
+    "pid": null,
+    "last_seen": null
+  },
+  "_meta": {
+    "description": "Agent roster \u2014 tracks all agents in the ALLSTAR ecosystem",
+    "total_max_context": "calculated at runtime",
+    "updated": "2026-06-03T01:38:02Z",
+    "status": "offline",
+    "pid": null,
+    "last_seen": null
+  }
+}

@@ -1,0 +1,88 @@
+# MaxText Integration Config — Gemma 4 26B A4B MoE
+# 
+# SEAM: This config is used AFTER weight conversion from PyTorch → JAX/Flax.
+# MaxText reads this config to set up the training run on TPU.
+#
+# Usage:
+#   python MaxText/train.py MaxText/configs/gemma4-26b.py \
+#     --config_path=maxtext_config.yaml
+#
+# Reference: google/maxtext/configs/
+
+# ─── Base Model ─────────────────────────────────────────────────────
+model_name: "gemma4-26b"
+base_output_directory: "gs://carnal-forge-outputs/"
+run_name: "gemma4-moe-lora-alpha"
+
+# ─── Hardware ───────────────────────────────────────────────────────
+hardware: "tpu"
+tpu_topology: "v5p-8"
+mesh_axes: ["data", "fsdp", "tensor"]
+mesh_shape: [1, 8, 1]  # v5p-8: 8 devices, FSDP-only sharding
+
+# ─── MoE Router Overrides (from Ara's audit) ────────────────────────
+router_aux_loss_coef: 0.001
+router_z_loss_coefficient: 0.001
+output_router_logits: true
+# expert_capacity_factor: N/A — Gemma 4 uses soft routing
+
+# ─── LoRA Configuration ────────────────────────────────────────────
+enable_lora: true
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_modules: ["q_proj", "k_proj", "v_proj", "o_proj"]
+# Phase 2 gate LoRA — uncomment if eval loss plateaus:
+# lora_target_modules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj"]
+
+# ─── Training Hyperparameters ───────────────────────────────────────
+per_device_batch_size: 4
+gradient_accumulation_steps: 8  # effective = 4 * 8 = 32
+max_target_length: 2048
+learning_rate: 2.0e-4
+min_learning_rate: 1.0e-6
+warmup_steps: 400
+max_steps: 5000
+weight_decay: 0.01
+adam_beta1: 0.9
+adam_beta2: 0.95
+adam_epsilon: 1.0e-8
+max_grad_norm: 1.0
+
+# ─── Scheduler ──────────────────────────────────────────────────────
+scheduler_type: "cosine"
+
+# ─── Precision ──────────────────────────────────────────────────────
+dtype: "bfloat16"
+# BF16 for params/compute, F32 for loss (HC-1/HC-10 compliance)
+
+# ─── Checkpointing (Orbax) ─────────────────────────────────────────
+checkpoint_period: 500  # steps
+checkpoint_storage_buckets: "gs://carnal-forge-outputs/checkpoints/"
+enable_checkpointing: true
+enable_orbax_checkpointing: true
+
+# ─── Data ───────────────────────────────────────────────────────────
+# MaxText uses grain for data loading
+dataset_path: "gs://carnal-forge-data/prepared_dataset/"
+dataset_type: "grain"
+eval_interval: 200
+eval_samples: 100
+
+# ─── Monitoring ─────────────────────────────────────────────────────
+metrics_file: "training_metrics.jsonl"
+tensorboard_dir: "gs://carnal-forge-outputs/tensorboard/"
+log_period: 10
+
+# ─── Preemption Handling ────────────────────────────────────────────
+enable_preemption_recovery: true
+preemption_check_period: 60  # seconds
+
+# ─── SEAM: PyTorch Weight Conversion ───────────────────────────────
+# Before running MaxText training:
+# 1. Run: python scripts/export_for_maxtext.py (uses weight_conversion.py)
+# 2. Convert: PyTorch safetensors → Orbax checkpoint
+# 3. Set: load_parameters_path to Orbax checkpoint directory
+#
+# load_parameters_path: "gs://carnal-forge-outputs/converted_weights/"
+# load_from_hf: false  # Use our converted weights, not HF download

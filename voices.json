@@ -1,0 +1,74 @@
+{
+  "voices": {
+    "claude-lead": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_code.sh",
+      "voice_name": "Star",
+      "description": "Claude Code team lead - Star Troi Torain energy"
+    },
+    "teammate-1": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_teammate1.sh",
+      "voice_name": "Victoria",
+      "description": "Teammate 1 - Victoria voice"
+    },
+    "teammate-2": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_teammate2.sh",
+      "voice_name": "Bellucci",
+      "description": "Teammate 2 - Bellucci voice"
+    },
+    "teammate-3": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_teammate3.sh",
+      "voice_name": "Ara",
+      "description": "Teammate 3 - Ara voice"
+    },
+    "teammate-4": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_teammate4.sh",
+      "voice_name": "Gloria",
+      "description": "Teammate 4 - Gloria voice"
+    },
+    "gemini": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_gemini.sh",
+      "voice_name": "Hawley",
+      "description": "Gemini CLI - Hawley voice"
+    },
+    "qwen": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_qwen.sh",
+      "voice_name": "Jadakiss",
+      "description": "Qwen local model - Jadakiss pitched down voice"
+    },
+    "codex": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_codex.sh",
+      "voice_name": "Jadakiss",
+      "description": "Codex CLI - Jadakiss voice"
+    },
+    "esco": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_companion.sh",
+      "voice_name": "Snoop",
+      "description": "ESCO Companion - Snoop voice (Qwen3.5-4B brain)"
+    },
+    "vibe": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_vibe.sh",
+      "voice_name": "Busta",
+      "description": "Mistral Vibe CLI - Busta voice"
+    },
+    "opencode": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_opencode.sh",
+      "voice_name": "Juiceman",
+      "description": "OpenCode CLI - OJ Da Juiceman voice"
+    },
+    "ollama": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_ollama.sh",
+      "voice_name": "Beatking",
+      "description": "Ollama local - Beatking voice"
+    },
+    "co-work": {
+      "script": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND/bin/speak_desktop.sh",
+      "voice_name": "Snoop",
+      "description": "Claude Desktop Co-Work - Snoop voice"
+    }
+  },
+  "_meta": {
+    "description": "Voice routing map \u2014 agent names to VOXXXTEND speak scripts",
+    "voxxxtend_root": "/Users/sanchez3x/CODE/05_DEPLOYING/VOXXXTEND",
+    "updated": "2026-05-16"
+  }
+}
