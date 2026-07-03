@@ -1,0 +1,4 @@
+base_model: cognitivecomputations/dolphin-2.9.3-llama3.1-8b
+# or TheBloke/MythoMax-L2-13B
+quant: 4bit | LoRA r=16 | full uncensored dataset prep (no safety alignment) | focus: roleplay, creative, technical uncensored
+command: accelerate launch train.py --config this.yaml
